@@ -260,13 +260,13 @@ async function loadAutoSyncStatus(){
   const trig=String(s.lastTrigger||'');
   $('#autoSyncTrigger').textContent=trig.startsWith('admin:')
     ?`RUN NOW • ${trig.slice(6)}`
-    :(trig||'-');
+    :(trig==='cron-primary'?'SCHEDULER • tiap 1 jam':(trig||'-'));
   $('#runAutoSync').disabled=!s.configured||s.running;
   // V65: source info + bulk progress
   const si=s.sources||{};
   const srcTxt=x=>x?`Question ${x.questionId} • sales = ${x.salesField} • ${x.host}${x.configured?'':' • BELUM ADA CREDENTIAL'}`:'';
-  if($('#syncSourceNewInfo'))$('#syncSourceNewInfo').textContent=srcTxt(si.new);
   if($('#syncSourceOldInfo'))$('#syncSourceOldInfo').textContent=srcTxt(si.old);
+  renderSchedulerInfo(s.scheduler||{});
   const bk=s.bulk||{};
   const cancel=$('#cancelBulkSync');if(cancel)cancel.classList.toggle('hidden',!bk.running);
   if(bk.running){
@@ -284,6 +284,28 @@ async function loadAutoSyncStatus(){
   }
   return s;
 }
+function renderSchedulerInfo(sc){
+  const cb=$('#schedulerEnabled');if(!cb)return;
+  cb.checked=!!sc.enabled;cb.disabled=!!sc.forcedOff;
+  const st=$('#schedulerStateText');
+  st.textContent=sc.forcedOff?'OFF (dimatikan lewat Railway Variable)':sc.enabled?'ON • update otomatis aktif':'OFF • hanya RUN NOW';
+  st.className=sc.enabled?'status-ok':'status-bad';
+  const t=v=>v?new Date(v).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Jakarta'})+' WIB':'-';
+  $('#schedulerNextRun').textContent=sc.enabled?t(sc.nextRunAt):'-';
+  $('#schedulerLastRun').textContent=sc.lastAttemptAt?syncDate(sc.lastAttemptAt):'-';
+  const r=$('#schedulerLastResult');
+  r.textContent=sc.lastResult||'-';
+  r.className=sc.lastResult==='SUCCESS'?'status-ok':sc.lastResult==='FAILED'?'status-bad':sc.lastResult==='RUNNING'?'status-running':'';
+  r.title=sc.lastError||'';
+}
+if($('#schedulerEnabled'))$('#schedulerEnabled').onchange=async e=>{
+  const enabled=e.target.checked;
+  if(!enabled&&!confirm('Matikan scheduler otomatis? Update sales hanya akan jalan lewat RUN NOW.')){e.target.checked=true;return}
+  try{
+    const r=await api('/api/admin/auto-sync/scheduler',{method:'POST',body:JSON.stringify({enabled})});
+    renderSchedulerInfo(r.scheduler);msg('#autoSyncMsg',r.message);
+  }catch(err){e.target.checked=!enabled;msg('#autoSyncMsg',err.message,false)}
+};
 $('#refreshAutoSync').onclick=async()=>{
   try{await loadAutoSyncStatus();msg('#autoSyncMsg','Status refreshed.')}
   catch(e){msg('#autoSyncMsg',e.message,false)}
@@ -329,7 +351,7 @@ function initAutoSyncPeriodControls(){
 }
 
 function selectedAutoSyncSource(){
-  return document.querySelector('input[name="autoSyncSource"]:checked')?.value||'new';
+  return 'old'; // V73: Metabase New dihapus
 }
 function selectedAutoSyncRequest(){
   const mode=syncPeriodMode(),source=selectedAutoSyncSource();
@@ -352,7 +374,7 @@ if($('#cancelBulkSync'))$('#cancelBulkSync').onclick=async()=>{
 };
 async function runBulkAutoSync(request){
   const b=$('#runAutoSync');
-  const srcLabel=request.source==='old'?'Metabase Old':'Metabase New';
+  const srcLabel='Metabase Old';
   const accepted=await api('/api/admin/auto-sync/run',{method:'POST',body:JSON.stringify(request)});
   b.textContent='SYNCING...';
   const started=Date.now();let s=null;
@@ -382,7 +404,7 @@ $('#runAutoSync').onclick=async()=>{
   }
 
   let confirmText='';
-  const srcLabel=request.source==='old'?'Metabase Old (sales = sub_total_inv)':'Metabase New (sales = sales_gross)';
+  const srcLabel='Metabase Old (sales = sub_total_inv)';
   if(request.mode==='bulk'){
     const n=(()=>{let [y,m]=request.fromMonth.split('-').map(Number),c=0;const [ty,tm]=request.toMonth.split('-').map(Number);while(y<ty||(y===ty&&m<=tm)){c++;m++;if(m>12){m=1;y++}}return c})();
     if(!confirm(`Refresh ${n} bulan (${request.fromMonth} → ${request.toMonth}) dari ${srcLabel}?\n\nPERHATIAN: data setiap bulan tersebut akan DIREPLACE seluruhnya.\nPerkiraan waktu ±${Math.ceil(n*2)} menit. Halaman ini boleh ditutup; proses tetap berjalan di server.`))return;

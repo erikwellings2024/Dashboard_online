@@ -1937,3 +1937,10 @@ tr.ch-child td:first-child{padding-left:30px}
 tr.ch-child.ch-hidden{display:none}
 .ch-toggle::before{content:'+'}.ch-toggle.open::before{content:'\2212'}
 #channelTable .ch-matchsel{height:30px;font-size:10px}
+
+/* V73 scheduler otomatis */
+.sync-scheduler-row{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;margin-top:6px}
+.sync-scheduler-switch{display:flex;gap:8px;align-items:center;border:1px solid #c9d1d9;padding:8px 12px;background:#fff;cursor:pointer;min-width:240px;font-weight:600}
+.sync-scheduler-switch input{width:18px;height:18px}
+.sync-scheduler-info{display:flex;flex-direction:column;gap:4px;font-size:13px}
+.sync-scheduler-info small{color:#667085}

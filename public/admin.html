@@ -101,18 +101,20 @@
 <div class="admin-box">
   <h2>Update Sales dari Metabase</h2>
   <p>
-    Update sales dari Metabase dijalankan <b>manual oleh Admin melalui tombol RUN NOW</b>.
-    Pilih sumber data, lalu <b>Bulan Berjalan</b>, <b>Periode Manual</b> (satu bulan), atau
-    <b>Refresh Beberapa Bulan</b> sekaligus. Tidak ada scheduler otomatis.
+    Sales bulan berjalan di-update <b>otomatis tiap 1 jam</b> dari <b>Metabase Old</b> (bisa dimatikan di bawah).
+    Admin tetap bisa menjalankan <b>RUN NOW</b> kapan saja: <b>Bulan Berjalan</b>, <b>Periode Manual</b> (satu bulan),
+    atau <b>Refresh Beberapa Bulan</b> sekaligus.
   </p>
 
   <div class="sync-period-box">
-    <div class="sync-period-title">SUMBER DATA</div>
-    <div class="sync-source-row">
-      <label class="sync-source-option"><input type="radio" name="autoSyncSource" value="new" checked>
-        <span><b>Metabase New (Default)</b><small id="syncSourceNewInfo">Question 626 • sales = sales_gross</small></span></label>
-      <label class="sync-source-option"><input type="radio" name="autoSyncSource" value="old">
-        <span><b>Metabase Old</b><small id="syncSourceOldInfo">Question 364 • sales = sub_total_inv</small></span></label>
+    <div class="sync-period-title">SCHEDULER OTOMATIS</div>
+    <div class="sync-scheduler-row">
+      <label class="sync-scheduler-switch"><input type="checkbox" id="schedulerEnabled"><span id="schedulerStateText">-</span></label>
+      <div class="sync-scheduler-info">
+        <div>Interval: <b>tiap 1 jam</b> (00:00, 01:00, … 23:00 WIB) • Sumber: <b>Metabase Old</b> <small id="syncSourceOldInfo">Question 364 • sales = sub_total_inv</small></div>
+        <div>Jadwal berikutnya: <b id="schedulerNextRun">-</b> • Terakhir: <b id="schedulerLastRun">-</b> • Hasil: <b id="schedulerLastResult">-</b></div>
+        <small>Tanggal 1 jam 00:00, scheduler me-refresh penuh bulan sebelumnya supaya hari terakhir bulan lalu lengkap.</small>
+      </div>
     </div>
   </div>
 
@@ -179,7 +181,7 @@
   <div class="auto-sync-note">
     Credential Metabase tidak ditampilkan dan tidak disimpan di halaman ini.
     Simpan <b>METABASE_USERNAME</b> dan <b>METABASE_PASSWORD</b> di Railway Variables.
-    Scheduler otomatis dinonaktifkan.
+    Scheduler berjalan di server Railway, jadi tetap jalan walaupun halaman ini ditutup.
   </div>
 
   <div class="auto-sync-actions">
