@@ -2054,8 +2054,9 @@ function envText(name, fallback=''){
 
 // V65: two Metabase sources. "new" (default) = metabase.apotekwellings.my.id Q626,
 // sales measure = sales_gross. "old" = previous Q364 with sub_total_inv.
-const METABASE_SOURCES=['new','old'];
-function normalizeMetabaseSource(v){return String(v||'').toLowerCase()==='old'?'old':'new'}
+// V73: Metabase New dihapus (diblokir Cloudflare/Google login). Semua sync memakai Metabase Old.
+const METABASE_SOURCES=['old'];
+function normalizeMetabaseSource(v){return 'old'}
 // V66: optional extra headers per Metabase source, for servers behind Cloudflare.
 // METABASE_NEW_EXTRA_HEADER_NAME + METABASE_NEW_EXTRA_HEADER_VALUE -> one custom header (WAF skip rule).
 // METABASE_NEW_CF_ACCESS_CLIENT_ID + METABASE_NEW_CF_ACCESS_CLIENT_SECRET -> Cloudflare Access service token.
@@ -2071,7 +2072,7 @@ function metabaseExtraHeaders(prefix){
 function isCloudflareBlock(txt){return /Just a moment|cf-chl|challenge-platform|Attention Required|cloudflare/i.test(String(txt||''))}
 function cloudflareHint(settings){return ` — diblokir Cloudflare di ${settings.label} (${settings.baseUrl}). Minta admin Metabase membuat pengecualian, lalu isi variabel ${settings.source==='new'?'METABASE_NEW_':'METABASE_'}EXTRA_HEADER_NAME/VALUE di Railway.`}
 
-function metabaseSettings(source='new'){
+function metabaseSettings(source='old'){
   const src=normalizeMetabaseSource(source);
   if(src==='old')return {
     source:'old',label:'Metabase Old',salesField:'sub_total_inv',
@@ -2099,7 +2100,7 @@ function metabaseSettings(source='new'){
   };
 }
 
-function autoSyncConfigured(source='new'){
+function autoSyncConfigured(source='old'){
   const s=metabaseSettings(source);
   // V36: manual-only Metabase update from authenticated Admin RUN NOW.
   return !!(s.baseUrl && ((s.username && s.password) || s.manualSession) && s.questionId);
@@ -2132,26 +2133,10 @@ function jakartaDateTimeParts(date=new Date()){
 }
 
 function currentSchedulerSlot(date=new Date()){
+  // V73: slot per jam (WIB), mis. 2026-11-27@14:00
   const p=jakartaDateTimeParts(date);
-  const slots=[0,6,12,18];
-  let hour=18;
-  let slotDate=p.isoDate;
-
-  const eligible=slots.filter(h=>h<=p.hour);
-  if(eligible.length){
-    hour=eligible[eligible.length-1];
-  }else{
-    // Only theoretical for malformed formatter output. Keep safe fallback.
-    hour=0;
-  }
-
-  const hh=String(hour).padStart(2,'0');
-  return {
-    key:`${slotDate}@${hh}:00`,
-    date:slotDate,
-    hour,
-    label:`${hh}:00 WIB`
-  };
+  const hh=String(p.hour).padStart(2,'0');
+  return {key:`${p.isoDate}@${hh}:00`,date:p.isoDate,hour:p.hour,label:`${hh}:00 WIB`};
 }
 
 function normalizedSchedulerSource(req){
@@ -2171,17 +2156,18 @@ function normalizedSchedulerSource(req){
 }
 
 function publicAutoSyncStatus(){
-  const s=metabaseSettings(autoSyncStatus.lastSource||'new');
+  const s=metabaseSettings('old');
   const srcInfo=src=>{const x=metabaseSettings(src);return {label:x.label,questionId:x.questionId,salesField:x.salesField,configured:autoSyncConfigured(src),host:(()=>{try{return new URL(x.baseUrl).host}catch{return ''}})()}};
   return {
     ...autoSyncStatus,
     running:!!autoSyncStatus.running||!!bulkSync.running,
-    configured:autoSyncConfigured('new')||autoSyncConfigured('old'),
-    sources:{new:srcInfo('new'),old:srcInfo('old')},
+    configured:autoSyncConfigured('old'),
+    sources:{old:srcInfo('old')},
+    scheduler:schedulerPublicInfo(),
     bulk:{...bulkSync},
     source:`${s.label} • Question ${s.questionId} • sales = ${s.salesField}`,
     metabaseHost:(()=>{try{return new URL(s.baseUrl).host}catch{return ''}})(),
-    schedule:'Manual — Admin RUN NOW',
+    schedule:schedulerEnabled()?'Otomatis tiap 1 jam + RUN NOW':'Manual — Admin RUN NOW',
     timezone:'Asia/Jakarta',
     dateRule:'Default: bulan berjalan • Manual: 1 bulan',
     sessionReuse:{
@@ -2201,7 +2187,7 @@ function publicAutoSyncStatus(){
 }
 
 async function persistAutoSyncStatus(){
-  const safe={...autoSyncStatus,running:false,configured:autoSyncConfigured('new')||autoSyncConfigured('old')};
+  const safe={...autoSyncStatus,running:false,configured:autoSyncConfigured('old')};
   await writeJsonAtomic(AUTO_SYNC_FILE,safe);
 }
 
@@ -2964,7 +2950,7 @@ async function finalizeAutomatedMonthReplace(targetMonth,sourceFile,fileSize,str
   return {entry,coverage,replacedRows};
 }
 
-async function runMetabaseAutoSync(trigger='manual', schedulerSlotKey=null, requestedRange=null, source='new', fromBulk=false){
+async function runMetabaseAutoSync(trigger='manual', schedulerSlotKey=null, requestedRange=null, source='old', fromBulk=false){
   if(autoSyncStatus.running || (bulkSync.running && !fromBulk)) {
     const e=new Error('AUTO_SYNC_ALREADY_RUNNING');
     e.statusCode=409;
@@ -3981,6 +3967,81 @@ app.post('/api/admin/auto-sync/run', requireAdmin, (req,res)=>{
   }
 });
 
+// ===== V73: Scheduler otomatis tiap 1 jam (di dalam server, Metabase Old) =====
+// - Jalan setiap pergantian jam WIB (00:00, 01:00, ... 23:00), bulan berjalan tgl 1 s/d hari ini.
+// - Tanggal 1 jam 00:00: refresh FULL bulan sebelumnya (supaya hari terakhir bulan lalu lengkap).
+// - Dilewati bila RUN NOW / refresh beberapa bulan / upload sedang berjalan (dicoba lagi menit berikutnya).
+// - Satu kali percobaan per jam; kalau gagal, menunggu jam berikutnya.
+// - ON/OFF dari Admin > Update Sales. Default ON. Variable Railway AUTO_SYNC_SCHEDULER=off mematikan paksa.
+const SCHEDULER_TICK_MS=Math.max(5000,Number(process.env.AUTO_SYNC_SCHEDULER_TICK_MS||60000));
+const SCHEDULER_BOOT_DELAY_MS=Math.max(0,Number(process.env.AUTO_SYNC_SCHEDULER_BOOT_DELAY_MS||120000));
+const SCHEDULER_BOOT_AT=Date.now();
+let schedulerTriedSlot=null;
+function schedulerForcedOff(){return /^(off|false|0|no)$/i.test(envText('AUTO_SYNC_SCHEDULER'))}
+function schedulerEnabled(){return !schedulerForcedOff() && autoSyncStatus.schedulerEnabled!==false}
+function schedulerNextRunIso(){
+  if(!schedulerEnabled())return null;
+  const now=Date.now(),hourMs=3600*1000;
+  // WIB = UTC+7 tanpa DST, jadi pergantian jam WIB = pergantian jam UTC
+  return new Date(Math.floor(now/hourMs)*hourMs+hourMs).toISOString();
+}
+function schedulerPublicInfo(){
+  return {
+    enabled:schedulerEnabled(),
+    forcedOff:schedulerForcedOff(),
+    interval:'1 jam',
+    source:'Metabase Old',
+    nextRunAt:schedulerNextRunIso(),
+    lastAttemptAt:autoSyncStatus.lastSchedulerAttemptAt||null,
+    lastSuccessAt:autoSyncStatus.lastSchedulerSuccessAt||null,
+    lastResult:autoSyncStatus.lastSchedulerResult||null,
+    lastError:autoSyncStatus.lastSchedulerError||null,
+    lastSlot:autoSyncStatus.lastSchedulerSlotAttempt||null
+  };
+}
+function previousMonthFullRange(p){
+  let y=p.year,m=p.month-1;if(m<1){m=12;y--}
+  const mk=`${y}-${String(m).padStart(2,'0')}`;
+  const last=new Date(Date.UTC(y,m,0)).getUTCDate();
+  return {mode:'manual',startDate:`${mk}-01`,endDate:`${mk}-${String(last).padStart(2,'0')}`};
+}
+async function schedulerTick(){
+  if(!schedulerEnabled())return;
+  if(Date.now()-SCHEDULER_BOOT_AT<SCHEDULER_BOOT_DELAY_MS)return;
+  if(autoSyncStatus.running||bulkSync.running||dataWriteBusy)return; // coba lagi menit berikutnya
+  if(!autoSyncConfigured('old'))return;
+  const slot=currentSchedulerSlot();
+  if(schedulerTriedSlot===slot.key||autoSyncStatus.lastSchedulerSlotAttempt===slot.key)return;
+  schedulerTriedSlot=slot.key;
+  const p=jakartaDateTimeParts();
+  const requested=(p.day===1&&p.hour===0)?previousMonthFullRange(p):null;
+  try{
+    const range=resolveAutoSyncDateRange(requested);
+    if(!monthAllowed(range.targetMonth)){console.warn(`[SCHEDULER] lewati ${slot.key}: bulan ${range.targetMonth} di luar rentang`);return}
+    console.log(`[SCHEDULER] mulai slot ${slot.key} range=${range.startDate}..${range.endDate}`);
+    await runMetabaseAutoSync('cron-primary',slot.key,requested,'old');
+  }catch(e){
+    if(/NO_VALID_ROWS/.test(String(e.message||''))){
+      // Awal bulan / awal hari bisa belum ada transaksi: bukan error, data lama tidak diubah.
+      autoSyncStatus={...autoSyncStatus,lastResult:'NO DATA',lastError:null,lastSchedulerResult:'NO DATA',lastSchedulerError:null};
+      await persistAutoSyncStatus().catch(()=>{});
+    }
+    console.error(`[SCHEDULER] slot ${slot.key} gagal:`,e.message);
+  }
+}
+const schedulerTimer=setInterval(()=>{schedulerTick().catch(e=>console.error('[SCHEDULER] tick error',e.message))},SCHEDULER_TICK_MS);
+if(schedulerTimer.unref)schedulerTimer.unref();
+
+app.post('/api/admin/auto-sync/scheduler', requireAdmin, async (req,res)=>{
+  noStoreApiResponse(res);
+  if(schedulerForcedOff())return res.status(400).json({error:'Scheduler dimatikan lewat Railway Variable AUTO_SYNC_SCHEDULER=off. Hapus variable itu dulu.'});
+  const enabled=!!req.body?.enabled;
+  autoSyncStatus={...autoSyncStatus,schedulerEnabled:enabled,schedulerChangedBy:req.user?.username||null,schedulerChangedAt:new Date().toISOString()};
+  await persistAutoSyncStatus();
+  console.log(`[SCHEDULER] ${enabled?'ON':'OFF'} oleh ${req.user?.username}`);
+  res.json({ok:true,scheduler:schedulerPublicInfo(),message:enabled?'Scheduler tiap 1 jam AKTIF.':'Scheduler DIMATIKAN. Update hanya lewat RUN NOW.'});
+});
+
 // V36: external scheduler endpoint removed; use authenticated Admin RUN NOW only.
 app.get('/api/admin/upload-policy', requireAdmin, (req,res)=>res.json(uploadPolicy()));
 app.get('/api/admin/months', requireAdmin, (req,res)=>res.json({storageRange:{start:STORAGE_START_MONTH,end:STORAGE_END_MONTH}, months:monthSlots()}));
@@ -4274,4 +4335,4 @@ app.use((err,req,res,next)=>{
   res.status(500).json({error:'SERVER_ERROR'});
 });
 
-bootstrap().then(()=>app.listen(PORT,'0.0.0.0',()=>console.log(`Sales dashboard running on http://0.0.0.0:${PORT} | Max upload: ${MAX_UPLOAD_MB} MB | Streaming XLSX: enabled | Sales measure: sales_gross (Metabase New) / sub_total_inv (Old & Excel) | SKU: new_item_code | ZIP descriptor compatibility: enabled | Manual BE days: enabled | Customer Type + Store Stat: enabled | Memory-safe monthly queries: enabled | Category Target + Qty mode: enabled | GZIP monthly storage: enabled | Category online/offline: enabled | Query queue/cache: low-memory | Railway Free memory guard: enabled | V52 lazy Excel libs + idle GC: enabled | V53 history from 2025-01: enabled | V54 Online Report: enabled | V55 Online Grafik per Channel: enabled | V56 Halodoc Rejection: enabled | V57 Rejection Excel import: enabled | V62 Metabase chunked sync: enabled | V65 Metabase New (sales_gross) + bulk refresh: enabled | V66 Category Performance: enabled | V67 All-filter fix: enabled | Metabase Manual Sync CSV-stream-urlencoded: enabled | Metabase session reuse: encrypted persistent | Daily Trend + Top Items Sales: enabled | Detail Trx & BS V50 summary/report: enabled | Unit Code fallback: enabled | Scheduler: disabled | Manual RUN NOW + manual month refresh: enabled | Monthly closing: disabled`)));
+bootstrap().then(()=>app.listen(PORT,'0.0.0.0',()=>console.log(`Sales dashboard running on http://0.0.0.0:${PORT} | Max upload: ${MAX_UPLOAD_MB} MB | Streaming XLSX: enabled | Sales measure: sales_gross (Metabase New) / sub_total_inv (Old & Excel) | SKU: new_item_code | ZIP descriptor compatibility: enabled | Manual BE days: enabled | Customer Type + Store Stat: enabled | Memory-safe monthly queries: enabled | Category Target + Qty mode: enabled | GZIP monthly storage: enabled | Category online/offline: enabled | Query queue/cache: low-memory | Railway Free memory guard: enabled | V52 lazy Excel libs + idle GC: enabled | V53 history from 2025-01: enabled | V54 Online Report: enabled | V55 Online Grafik per Channel: enabled | V56 Halodoc Rejection: enabled | V57 Rejection Excel import: enabled | V62 Metabase chunked sync: enabled | V65 Metabase New (sales_gross) + bulk refresh: enabled | V66 Category Performance: enabled | V67 All-filter fix: enabled | Metabase Manual Sync CSV-stream-urlencoded: enabled | Metabase session reuse: encrypted persistent | Daily Trend + Top Items Sales: enabled | Detail Trx & BS V50 summary/report: enabled | Unit Code fallback: enabled | Scheduler: hourly (Metabase Old, toggle di Admin) | Metabase New: removed | Manual RUN NOW + manual month refresh: enabled | Monthly closing: disabled`)));
